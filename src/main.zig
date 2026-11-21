@@ -1,0 +1,446 @@
+const std = @import("std");
+const Io = std.Io;
+const print = std.debug.print;
+
+const MEMORY_SIZE = 1 << 32;
+const MEMORY_TYPE = [MEMORY_SIZE]u8;
+const Address = u32;
+const Instruction = u32;
+const R = enum(usize) {
+    X0 = 0,
+    X1,
+    X2,
+    X3,
+    X4,
+    X5,
+    X6,
+    X7,
+    X8,
+    X9,
+    X10,
+    X11,
+    X12,
+    X13,
+    X14,
+    X15,
+    X16,
+    X17,
+    X18,
+    X19,
+    X20,
+    X21,
+    X22,
+    X23,
+    X24,
+    X25,
+    X26,
+    X27,
+    X28,
+    X29,
+    X30,
+    X31,
+};
+
+const IFormat = enum(usize) {
+    Rtype = 0x33,
+    Immtype = 0x13,
+    Itype = 0x3,
+    Stype = 0x23,
+    Btype = 0x63,
+    Utype = 0x37, // 0110111
+    Jtype = 0x6F,
+    JRtype = 0x67,
+    System = 0x73, // 1110011
+};
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    var args = init.minimal.args.iterate();
+    _ = args.next();
+    const path = args.next() orelse @panic("cannot find program bin");
+
+    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
+    defer arena.deinit();
+    const alloc = arena.allocator();
+
+    var emulator = try Emulator.init(alloc, io, path);
+
+    while (emulator.state == .Running) {
+        const instr = emulator.fetch();
+        print("0x{x:0>4}\n", .{instr});
+        try emulator.decode_execute(instr);
+        try std.Io.sleep(io, .fromMilliseconds(0), .awake);
+    }
+    //
+    //
+    //
+    //
+    //
+    //
+}
+
+const State = union(enum) { Running, Halt, Trap: []u8 };
+
+const Emulator = struct {
+    pc: u32,
+    state: State,
+    register: [32]u32,
+    memory: []u8,
+
+    const Self = @This();
+
+    fn init(alloc: std.mem.Allocator, io: Io, path: []const u8) !Self {
+        print("path: {s}\n", .{path});
+        const file = try std.Io.Dir.cwd().openFile(io, path, .{ .mode = .read_only });
+        defer file.close(io);
+
+        const file_len = try file.length(io);
+        var file_reader = file.reader(io, &.{});
+        const reader = &file_reader.interface;
+        const mem = try reader.readAllocShort(alloc, file_len);
+
+        // for (0..file_len) |i| {
+        //     print("0x{x:>2} ", .{mem[i]});
+        // }
+        // print("\n", .{});
+
+        const p_memory = try alloc.alloc(u8, MEMORY_SIZE);
+        @memcpy(p_memory[0..file_len], mem);
+
+        print("Program Loaded. PC=(0x0). Length=(0x{x:0>4})\n", .{file_len});
+        return .{ .pc = 0, .state = .Running, .memory = p_memory, .register = undefined };
+    }
+
+    fn inc_pc(self: *Self) void {
+        self.pc +%= @sizeOf(Address);
+    }
+
+    fn fetch(self: Self) Instruction {
+        return self.mem_read(self.pc);
+    }
+
+    fn reg_read(self: Self, reg: u32) u32 {
+        if (reg == 0) return 0;
+        return self.register[reg];
+    }
+
+    fn reg_write(self: *Self, reg: u32, value: u32) void {
+        if (reg == 0) return;
+        self.register[reg] = value;
+    }
+
+    fn decode_execute(self: *Self, instr: u32) !void {
+        const rawcode = @as(usize, (instr & 0x7F));
+        // print("opcode {b:0>7}\n", .{rawcode});
+        const opcode: IFormat = @bitCast(rawcode); // 0b1111111
+
+        switch (opcode) { //I-type => [LB, LW, LH]
+            IFormat.Rtype => {
+                const funct7 = (instr >> 25) & 0x7F;
+                const funct3 = (instr >> 12) & 0x7;
+
+                if (funct7 == 0x0 and funct3 == 0x0) {
+                    // ADD
+                    const rs2 = self.reg_read((instr >> 20) & 0x1F);
+                    const rs1 = self.reg_read((instr >> 15) & 0x1F);
+                    const dr = (instr >> 7) & 0x1F;
+                    self.reg_write(dr, rs2 + rs1);
+                    self.inc_pc();
+                    print("ADD 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
+                if (funct7 == 0x20 and funct3 == 0x0) {
+                    // todo.
+                }
+            },
+            IFormat.Immtype => {
+                const funct3 = (instr >> 12) & 0x7;
+                if (funct3 == 0) {
+                    // ADDI
+                    const dr = (instr >> 7) & 0x1F;
+                    const sr = (instr >> 15) & 0x1F;
+                    const sr_value = self.reg_read(sr);
+                    const imm12 = sext(instr >> 20, 12);
+                    self.reg_write(dr, imm12 +% sr_value);
+                    self.inc_pc();
+                    print("ADDI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr, imm12 });
+                }
+            },
+            IFormat.Itype => {
+                const funct3 = (instr >> 12) & 0x7;
+                if (funct3 == 0x2) {
+                    const dr = (instr >> 7) & 0x1F;
+                    const sr1 = (instr >> 15) & 0x1F;
+
+                    const offset = sext(instr >> 20, 12);
+                    const val = self.mem_read(self.reg_read(sr1) +% offset);
+                    self.reg_write(dr, val);
+                    self.inc_pc();
+                    print("LW 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
+                }
+            },
+            IFormat.Stype => {
+                const funct3 = (instr >> 12) & 0x7;
+                if (funct3 == 0x2) {
+                    // SW - store word
+                    const sr1 = (instr >> 15) & 0x1F;
+                    const sr2 = (instr >> 20) & 0x1F;
+
+                    const imm5 = (instr >> 7) & 0x1F;
+                    const imm7 = instr >> 25;
+                    const offset = sext((imm7 << 5) | imm5, 12);
+                    const addr = self.reg_read(sr1) +% offset;
+                    self.mem_write(addr, self.reg_read(sr2));
+                    self.inc_pc();
+                    print("SW 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
+                        sr2,
+                        sr1,
+                        addr,
+                        offset,
+                    });
+                }
+            },
+            IFormat.Btype => {
+                const funct3 = (instr >> 12) & 0x7;
+                const sr1 = (instr >> 15) & 0x1F;
+                const sr2 = (instr >> 20) & 0x1F;
+                var offset = instr >> 31; // bit 12
+                offset <<= 1;
+                offset |= (instr >> 7) & 0x1; // bit 11
+                offset <<= 6;
+                offset |= (instr >> 25) & 0x3F; // bits 10:5
+                offset <<= 4;
+                offset |= (instr >> 8) & 0xF; // bits 4:1
+
+                offset = sext(offset, 12) * 2;
+
+                if (funct3 == 0x0 and @as(i64, self.reg_read(sr1)) == @as(i64, self.reg_read(sr2))) {
+                    // BEQ - branch eqaul
+                    self.pc +%= offset;
+                    print("BEQ 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+
+                if (funct3 == 0x1 and @as(i64, self.reg_read(sr1)) != @as(i64, self.reg_read(sr2))) {
+                    // BNE - branch not equal
+                    self.pc +%= offset;
+                    print("BNE 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+
+                if (funct3 == 0x4 and @as(i64, self.reg_read(sr1)) < @as(i64, self.reg_read(sr2))) {
+                    // BLT - branch less than
+                    self.pc +%= offset;
+                    print("BLT 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+
+                if (funct3 == 0x5 and @as(i64, self.reg_read(sr1)) >= @as(i64, self.reg_read(sr2))) {
+                    // BGE - branch greater or equal
+                    self.pc +%= offset;
+                    print("BGE 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+
+                if (funct3 == 0x6 and self.reg_read(sr1) < self.reg_read(sr2)) {
+                    // BLTU - branch less than unsigned
+                    self.pc +%= offset;
+                    print("BLTU 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+
+                if (funct3 == 0x7 and self.reg_read(sr1) < self.reg_read(sr2)) {
+                    // BGEU - brnach greater than unsigned
+                    self.pc +%= offset;
+                    print("BGEU 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
+                    return;
+                }
+                self.inc_pc();
+            },
+            IFormat.Jtype => {
+                const dr = (instr >> 7) & 0x1F;
+                // const offset = sext((instr >> 20) & 0x7FF, 11);
+
+                var offset: u32 = instr >> 31;
+                offset <<= 8;
+                offset |= (instr >> 12) & 0xFF;
+                offset <<= 1;
+                offset |= (instr >> 20) & 0x1;
+                offset <<= 10;
+                offset |= (instr >> 21) & 0x3FF;
+                offset = sext(offset << 1, 20);
+
+                self.reg_write(dr, self.pc + 4);
+                self.pc +%= offset;
+                print("JAL 0x{x:0>4}, {d}\n", .{ dr, offset });
+            },
+            IFormat.JRtype => {
+                const funct3 = (instr >> 12) & 0x7;
+                if (funct3 == 0) {
+                    const dr = (instr >> 7) & 0x1F;
+                    const sr1 = (instr >> 15) & 0x1F;
+
+                    // var offset = (instr >> 31) << 8;
+                    // offset |= ((instr >> 12) & 0xFF); // imm19_12
+                    // offset <<= 1;
+                    // offset |= ((instr >> 20) & 0x1); // imm11
+                    // offset <<= 10;
+                    // offset |= ((instr >> 21) & 0x3FF); // imm10_1
+
+                    const offset = sext((instr >> 20), 12);
+                    const jaddr = (self.reg_read(sr1) +% offset) & ~@as(u32, 1);
+
+                    const pc = self.pc + 4;
+                    self.reg_write(dr, pc);
+                    self.pc = jaddr;
+
+                    print("JALR 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, offset });
+                }
+            },
+            IFormat.Utype => {
+                // LUI
+                const dr = (instr >> 7) & 0x1F;
+                const imm20: u32 = instr >> 12;
+                self.reg_write(dr, sext(imm20 << 12, 20));
+                self.inc_pc();
+                print("LUI 0x:{x:0>4}, 0x:{x:0>4}\n", .{ dr, imm20 });
+            },
+
+            IFormat.System => {
+                const funct20 = instr >> 20;
+                if (funct20 == 0) {
+                    // ecall
+                    const call_code = self.reg_read(@backingInt(R.X17));
+                    const status_code = self.reg_read(@backingInt(R.X0));
+                    if (call_code == 10) {
+                        print("ECALL code:{d}, status:{d}\n", .{ call_code, status_code });
+                        std.process.exit(@intCast(status_code));
+                    }
+
+                    print("Unrecognized call_code :{} {b:0>32}\n", .{ call_code, instr });
+                }
+            },
+        }
+        return;
+    }
+
+    fn mem_read(self: Self, addr: Address) u32 {
+        // print("0x{x:0>4}\n", .{addr});
+        var val: u32 = self.memory[addr +% 3];
+        val <<= 8;
+        val |= self.memory[addr +% 2];
+        val <<= 8;
+        val |= self.memory[addr +% 1];
+        val <<= 8;
+        val |= self.memory[addr];
+
+        return val;
+    }
+
+    fn mem_write(self: *Self, addr: u32, data: u32) void {
+        self.memory[addr] = @intCast(data & 0xFF);
+        self.memory[addr +% 1] = @intCast((data >> 8) & 0xFF);
+        self.memory[addr +% 2] = @intCast((data >> 16) & 0xFF);
+        self.memory[addr +% 3] = @intCast((data >> 24) & 0xFF);
+    }
+};
+
+// ADDI r2, r2, #-4;
+// fn sext(val: u32, bit_count: u16) u32 {
+//     const setbit: u16 = 0x1;
+//     const b: u32 = val >> @intCast(bit_count - setbit);
+
+//     if ((b & setbit) == setbit) {
+//         return val | (~@as(u32, 0) << @intCast(bit_count));
+//     }
+
+//     return val;
+// }
+
+// ref: baer_with_a_beer
+fn sext(u: u32, comptime bits: u5) u32 {
+    return @bitCast(@as(i32, @as(
+        @Int(.signed, bits),
+
+        @bitCast(@as(
+            @Int(.unsigned, bits),
+            @truncate(u),
+        )),
+    )));
+}
+
+test "test_sext" {
+    // lui sp, #-1(2 bits = 11)
+    const imm: u32 = 0b11;
+    const immcast: u32 = sext(imm, 2);
+    try std.testing.expectEqual(~@as(u32, 0), immcast);
+}
+
+test "test_sext_idiomatic" {
+    // lui sp, #-1(2 bits = 11)
+    const imm: u32 = 0b11;
+    const immcast: u32 = sext(imm, 2);
+    // print("{b}", .{immcast});
+    try std.testing.expectEqual(~@as(u32, 0), immcast);
+}
+
+test "store word" {
+    var store: [4]u8 = .{ 0, 0, 0, 0 };
+    const data: u32 = 3275;
+
+    store[0] = @as(u8, data & 0xFF);
+    store[1] = @as(u8, (data >> 8) & 0xFF);
+    store[2] = @as(u8, (data >> 16) & 0xFF);
+    store[3] = @as(u8, (data >> 24) & 0xFF);
+
+    //load
+    var val: u32 = store[3];
+    val <<= 8;
+    val |= store[2];
+    val <<= 8;
+    val |= store[1];
+    val <<= 8;
+    val |= store[0];
+
+    try std.testing.expectEqual(data, val);
+}
+
+test "off_last_low_bit" {
+    const bits: u32 = 0b111101;
+    try std.testing.expectEqual(0b111100, bits & ~@as(u32, 1));
+}
+
+test "concacenate_bits" {
+    const instr: u32 = 0b11111100111001111101110011100011;
+    const expected: u32 = 0b111111101100;
+    var offset = instr >> 31; // bit 12
+    offset <<= 1;
+    offset |= (instr >> 7) & 0x1; // bit 11
+    offset <<= 6;
+    offset |= (instr >> 25) & 0x3F; // bits 10:5
+    offset <<= 4;
+    offset |= (instr >> 8) & 0xF; // bits 4:1
+    try std.testing.expectEqual(expected, offset);
+}
+
+test "signed_comparison" {
+    const a: u32 = @as(u32, sext(0b11, 2));
+    const c: i64 = @truncate(@as(i64, a));
+    const b: u32 = 40;
+
+    try std.testing.expect(!(b > a));
+    try std.testing.expect(b > c);
+}
+
+// //1. fetch
+// // load the next instr from memory/ram.
+// //2. decode.. take
+// 0x2ac5 => ADDI ADDI r0, r0, #3
+// //3. excute.. compute.
+// ADDI r0, r0, #3... ;
+//
+//
+//
+//
+// If i do allow gcc program.c to program.elf then is create
