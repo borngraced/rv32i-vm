@@ -67,12 +67,10 @@ pub fn main(init: std.process.Init) !void {
 
     while (emulator.state == .Running) {
         const instr = emulator.fetch();
-        print("0x{x:0>4}\n", .{instr});
+        // print("0x{x:0>4}\n", .{instr});
         try emulator.decode_execute(instr);
-        try std.Io.sleep(io, .fromMilliseconds(0), .awake);
+        // try std.Io.sleep(io, .fromMilliseconds(100), .awake);
     }
-
-
 }
 
 const State = union(enum) { Running, Halt, Trap: []u8 };
@@ -146,6 +144,15 @@ const Emulator = struct {
                     return;
                 }
 
+                if (funct7 == 0x20 and funct3 == 0x0) {
+                    // SUB
+                    const result: i64 = rs1 - rs2;
+                    self.reg_write(dr, @intCast(result));
+                    self.inc_pc();
+                    print("SUB 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
                 if (funct7 == 0x0 and funct3 == 0x7) {
                     // AND
                     self.reg_write(dr, rs2 & rs1);
@@ -181,26 +188,16 @@ const Emulator = struct {
                     print("SLTU 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
-
-                if (funct7 == 0x40 and funct3 == 0x0) {
-                    // SUB
-                    const result: i64 = rs1 - rs2;
-                    self.reg_write(dr, @intCast(result));
-                    self.inc_pc();
-                    print("SUB 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
-                    return;
-                }
-
                 if (funct7 == 0x0 and funct3 == 0x1) {
                     // SLL - Logical Left Shift
-                    self.reg_write(dr, rs1 << (rs2 & 31));
+                    self.reg_write(dr, rs1 << @as(u5, @intCast((rs2 & 0x1F))));
                     self.inc_pc();
                     print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
                 if (funct7 == 0x0 and funct3 == 0x5) {
                     // SRL - Logical Right Shift
-                    self.reg_write(dr, rs1 >> (rs2 & 0x0000001F));
+                    self.reg_write(dr, rs1 >> @as(u5, @intCast((rs2 & 0x1F))));
                     self.inc_pc();
                     print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
@@ -212,7 +209,7 @@ const Emulator = struct {
                     print("XOR 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
-                if (funct7 == 0x40 and funct3 == 0x4) {
+                if (funct7 == 0x0 and funct3 == 0x6) {
                     // OR - OR
                     self.reg_write(dr, rs1 | rs2);
                     self.inc_pc();
@@ -222,15 +219,23 @@ const Emulator = struct {
             },
             IFormat.Immtype => {
                 const funct3 = (instr >> 12) & 0x7;
-                if (funct3 == 0) {
-                    // ADDI
-                    const dr = (instr >> 7) & 0x1F;
-                    const sr = (instr >> 15) & 0x1F;
-                    const sr_value = self.reg_read(sr);
-                    const imm12 = sext(instr >> 20, 12);
+                const dr = (instr >> 7) & 0x1F;
+                const sr1 = (instr >> 15) & 0x1F;
+                const sr_value = self.reg_read(sr1);
+                const imm12 = sext(instr >> 20, 12);
+
+                if (funct3 == 0x0) {
+                    // ADDI = Add immediate
                     self.reg_write(dr, imm12 +% sr_value);
                     self.inc_pc();
-                    print("ADDI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr, imm12 });
+                    print("ADDI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                }
+                if (funct3 == 0x1) {
+                    // SLLI  = Logical Left Shift Immediate
+                    self.reg_write(dr, sr1 << @as(u5, @intCast((imm12 & 0x1F))));
+                    self.inc_pc();
+                    print("SLLI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                    return;
                 }
             },
             IFormat.Itype => {
@@ -324,6 +329,8 @@ const Emulator = struct {
                 const sr1 = (instr >> 15) & 0x1F;
                 const sr2 = (instr >> 20) & 0x1F;
 
+                print("funct3:{d}\n", .{funct3});
+
                 if (funct3 == 0x0 and @as(i64, self.reg_read(sr1)) == @as(i64, self.reg_read(sr2))) {
                     // BEQ - branch eqaul
                     const offset = btype_offset(instr);
@@ -371,6 +378,7 @@ const Emulator = struct {
                     print("BGEU 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
                 }
+
                 self.inc_pc();
             },
             IFormat.Jtype => {
@@ -470,7 +478,7 @@ fn btype_offset(instr: u32) u32 {
     offset <<= 4;
     offset |= (instr >> 8) & 0xF; // bits 4:1
 
-    offset = sext(offset, 12) * 2;
+    offset = sext(offset, 12) *% 2;
     return offset;
 }
 

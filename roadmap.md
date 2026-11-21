@@ -2,7 +2,7 @@ ROADMAP
 [x] Basic emulator setup(including Registers, Memory, Structure etc). 
 [x] Make Emulator run our first examples program in assets/
 [x] Implement all branches: ~BEQ~, ~BNE~, ~BLT~, ~BGE~, ~BLTU~, ~BGEU~
-[ ] Implement register-register arithmetic and logic: ~ADD~, ~SUB~, ~SLL~, ~SLT~, ~SLTU~, ~XOR~, ~SRL~, SRA, OR, ~AND~
+[ ] Implement register-register arithmetic and logic: ~ADD~, ~SUB~, ~SLL~, ~SLT~, ~SLTU~, ~XOR~, ~SRL~, SRA, ~OR~, ~AND~
 [ ] Implement remaining integer immediate instructions: ~ADDI~, SLTI, SLTIU, XORI, ORI, ANDI, SLLI, SRLI, SRAI
 [ ] Implement AUIPC
 [x] Implement and test ~JAL~ and ~JALR~
