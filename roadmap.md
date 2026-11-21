@@ -2,12 +2,12 @@ ROADMAP
 [x] Basic emulator setup(including Registers, Memory, Structure etc). 
 [x] Make Emulator run our first examples program in assets/
 [x] Implement all branches: ~BEQ~, ~BNE~, ~BLT~, ~BGE~, ~BLTU~, ~BGEU~
+[ ] Implement register-register arithmetic and logic: ~ADD~, ~SUB~, ~SLL~, ~SLT~, ~SLTU~, ~XOR~, ~SRL~, SRA, OR, ~AND~
 [ ] Implement remaining integer immediate instructions: ~ADDI~, SLTI, SLTIU, XORI, ORI, ANDI, SLLI, SRLI, SRAI
-[ ] Implement register-register arithmetic and logic: ~ADD~, SUB, SLL, SLT, SLTU, XOR, SRL, SRA, OR, AND
 [ ] Implement AUIPC
-[ ] Implement and test ~JAL~ and ~JALR~
-[ ] Implement all loads: LB, LH, ~LW~, LBU, LHU
-[ ] Implement all stores: SB, SH, ~SW~
+[x] Implement and test ~JAL~ and ~JALR~
+[x] Implement all loads: ~LB~, ~LH~, ~LW~, ~LBU~, ~LHU~
+[x] Implement all stores: ~SB~, ~SH~, ~SW~
 [ ] Implement FENCE, ECALL, and EBREAK behavior appropriate to your emulator
 [ ] Add system calls or an environment interface for user programs
 [ ] Run rv32i instruction test suite

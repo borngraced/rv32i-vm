@@ -71,12 +71,8 @@ pub fn main(init: std.process.Init) !void {
         try emulator.decode_execute(instr);
         try std.Io.sleep(io, .fromMilliseconds(0), .awake);
     }
-    //
-    //
-    //
-    //
-    //
-    //
+
+
 }
 
 const State = union(enum) { Running, Halt, Trap: []u8 };
@@ -131,27 +127,97 @@ const Emulator = struct {
 
     fn decode_execute(self: *Self, instr: u32) !void {
         const rawcode = @as(usize, (instr & 0x7F));
-        // print("opcode {b:0>7}\n", .{rawcode});
+        print("opcode {b:0>7}\n", .{rawcode});
         const opcode: IFormat = @bitCast(rawcode); // 0b1111111
 
         switch (opcode) { //I-type => [LB, LW, LH]
             IFormat.Rtype => {
                 const funct7 = (instr >> 25) & 0x7F;
                 const funct3 = (instr >> 12) & 0x7;
+                const rs2 = self.reg_read((instr >> 20) & 0x1F);
+                const rs1 = self.reg_read((instr >> 15) & 0x1F);
+                const dr = (instr >> 7) & 0x1F;
 
                 if (funct7 == 0x0 and funct3 == 0x0) {
                     // ADD
-                    const rs2 = self.reg_read((instr >> 20) & 0x1F);
-                    const rs1 = self.reg_read((instr >> 15) & 0x1F);
-                    const dr = (instr >> 7) & 0x1F;
                     self.reg_write(dr, rs2 + rs1);
                     self.inc_pc();
                     print("ADD 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
 
-                if (funct7 == 0x20 and funct3 == 0x0) {
-                    // todo.
+                if (funct7 == 0x0 and funct3 == 0x7) {
+                    // AND
+                    self.reg_write(dr, rs2 & rs1);
+                    self.inc_pc();
+                    print("AND 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
+                if (funct7 == 0x0 and funct3 == 0x2) {
+                    // SLT
+                    const rs1_signed: i32 = @bitCast(rs1);
+                    const rs2_signed: i32 = @bitCast(rs1);
+                    if (rs1_signed < rs2_signed) {
+                        self.reg_write(dr, 1);
+                    } else {
+                        self.reg_write(dr, 0);
+                    }
+
+                    self.inc_pc();
+                    print("SLT 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
+                if (funct7 == 0x0 and funct3 == 0x3) {
+                    // SLTU
+                    if (rs1 < rs2) {
+                        self.reg_write(dr, 1);
+                    } else {
+                        self.reg_write(dr, 0);
+                    }
+
+                    self.inc_pc();
+                    print("SLTU 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
+                if (funct7 == 0x40 and funct3 == 0x0) {
+                    // SUB
+                    const result: i64 = rs1 - rs2;
+                    self.reg_write(dr, @intCast(result));
+                    self.inc_pc();
+                    print("SUB 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+
+                if (funct7 == 0x0 and funct3 == 0x1) {
+                    // SLL - Logical Left Shift
+                    self.reg_write(dr, rs1 << (rs2 & 31));
+                    self.inc_pc();
+                    print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+                if (funct7 == 0x0 and funct3 == 0x5) {
+                    // SRL - Logical Right Shift
+                    self.reg_write(dr, rs1 >> (rs2 & 0x0000001F));
+                    self.inc_pc();
+                    print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+                if (funct7 == 0x0 and funct3 == 0x4) {
+                    // XOR - Exclusive OR
+                    self.reg_write(dr, rs1 ^ rs2);
+                    self.inc_pc();
+                    print("XOR 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
+                }
+                if (funct7 == 0x40 and funct3 == 0x4) {
+                    // OR - OR
+                    self.reg_write(dr, rs1 | rs2);
+                    self.inc_pc();
+                    print("OR 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    return;
                 }
             },
             IFormat.Immtype => {
@@ -169,29 +235,81 @@ const Emulator = struct {
             },
             IFormat.Itype => {
                 const funct3 = (instr >> 12) & 0x7;
-                if (funct3 == 0x2) {
-                    const dr = (instr >> 7) & 0x1F;
-                    const sr1 = (instr >> 15) & 0x1F;
+                const dr = (instr >> 7) & 0x1F;
+                const sr1 = (instr >> 15) & 0x1F;
+                const offset = sext(instr >> 20, 12);
+                const val = self.mem_read(self.reg_read(sr1) +% offset);
 
-                    const offset = sext(instr >> 20, 12);
-                    const val = self.mem_read(self.reg_read(sr1) +% offset);
+                if (funct3 == 0x0) {
+                    // LB = Load Byte.
+                    self.reg_write(dr, sext(val & 0xFF, 8));
+                    self.inc_pc();
+                    print("LB 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
+                }
+                if (funct3 == 0x1) {
+                    // LH = Load Halfword
+                    self.reg_write(dr, sext(val & 0xFFFF, 16));
+                    self.inc_pc();
+                    print("LH 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
+                }
+                if (funct3 == 0x2) {
+                    // LW = Load Word
                     self.reg_write(dr, val);
                     self.inc_pc();
                     print("LW 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
+                    return;
+                }
+                if (funct3 == 0x3) {
+                    // LBU = Load Byte Unsigned.
+                    self.reg_write(dr, val & 0xFF);
+                    self.inc_pc();
+                    print("LBU 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
+                }
+                if (funct3 == 0x5) {
+                    // LHU = Load Byte Unsigned.
+                    self.reg_write(dr, val & 0xFFFF);
+                    self.inc_pc();
+                    print("LHU 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                 }
             },
             IFormat.Stype => {
                 const funct3 = (instr >> 12) & 0x7;
-                if (funct3 == 0x2) {
-                    // SW - store word
-                    const sr1 = (instr >> 15) & 0x1F;
-                    const sr2 = (instr >> 20) & 0x1F;
+                const sr1 = (instr >> 15) & 0x1F;
+                const sr2 = (instr >> 20) & 0x1F;
 
-                    const imm5 = (instr >> 7) & 0x1F;
-                    const imm7 = instr >> 25;
-                    const offset = sext((imm7 << 5) | imm5, 12);
-                    const addr = self.reg_read(sr1) +% offset;
-                    self.mem_write(addr, self.reg_read(sr2));
+                const imm5 = (instr >> 7) & 0x1F;
+                const imm7 = instr >> 25;
+                const offset = sext((imm7 << 5) | imm5, 12);
+                const addr = self.reg_read(sr1) +% offset;
+                const value = self.reg_read(sr2);
+
+                if (funct3 == 0x0) {
+                    // SB - Store Byte
+                    self.mem_write(addr, value & 0xFF);
+                    self.inc_pc();
+                    print("SB 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
+                        sr2,
+                        sr1,
+                        addr,
+                        offset,
+                    });
+                }
+
+                if (funct3 == 0x1) {
+                    // SH - Store HalfWord
+                    self.mem_write(addr, value & 0xFFFF);
+                    self.inc_pc();
+                    print("SH 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
+                        sr2,
+                        sr1,
+                        addr,
+                        offset,
+                    });
+                }
+
+                if (funct3 == 0x2) {
+                    // SW - Store Word
+                    self.mem_write(addr, value);
                     self.inc_pc();
                     print("SW 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
                         sr2,
@@ -205,18 +323,10 @@ const Emulator = struct {
                 const funct3 = (instr >> 12) & 0x7;
                 const sr1 = (instr >> 15) & 0x1F;
                 const sr2 = (instr >> 20) & 0x1F;
-                var offset = instr >> 31; // bit 12
-                offset <<= 1;
-                offset |= (instr >> 7) & 0x1; // bit 11
-                offset <<= 6;
-                offset |= (instr >> 25) & 0x3F; // bits 10:5
-                offset <<= 4;
-                offset |= (instr >> 8) & 0xF; // bits 4:1
-
-                offset = sext(offset, 12) * 2;
 
                 if (funct3 == 0x0 and @as(i64, self.reg_read(sr1)) == @as(i64, self.reg_read(sr2))) {
                     // BEQ - branch eqaul
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BEQ 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -224,6 +334,7 @@ const Emulator = struct {
 
                 if (funct3 == 0x1 and @as(i64, self.reg_read(sr1)) != @as(i64, self.reg_read(sr2))) {
                     // BNE - branch not equal
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BNE 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -231,6 +342,7 @@ const Emulator = struct {
 
                 if (funct3 == 0x4 and @as(i64, self.reg_read(sr1)) < @as(i64, self.reg_read(sr2))) {
                     // BLT - branch less than
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BLT 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -238,6 +350,7 @@ const Emulator = struct {
 
                 if (funct3 == 0x5 and @as(i64, self.reg_read(sr1)) >= @as(i64, self.reg_read(sr2))) {
                     // BGE - branch greater or equal
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BGE 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -245,6 +358,7 @@ const Emulator = struct {
 
                 if (funct3 == 0x6 and self.reg_read(sr1) < self.reg_read(sr2)) {
                     // BLTU - branch less than unsigned
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BLTU 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -252,6 +366,7 @@ const Emulator = struct {
 
                 if (funct3 == 0x7 and self.reg_read(sr1) < self.reg_read(sr2)) {
                     // BGEU - brnach greater than unsigned
+                    const offset = btype_offset(instr);
                     self.pc +%= offset;
                     print("BGEU 0x{x:0>4}, 0x{x:0>4} {d}\n", .{ sr1, sr2, offset });
                     return;
@@ -345,6 +460,19 @@ const Emulator = struct {
         self.memory[addr +% 3] = @intCast((data >> 24) & 0xFF);
     }
 };
+
+fn btype_offset(instr: u32) u32 {
+    var offset = instr >> 31; // bit 12
+    offset <<= 1;
+    offset |= (instr >> 7) & 0x1; // bit 11
+    offset <<= 6;
+    offset |= (instr >> 25) & 0x3F; // bits 10:5
+    offset <<= 4;
+    offset |= (instr >> 8) & 0xF; // bits 4:1
+
+    offset = sext(offset, 12) * 2;
+    return offset;
+}
 
 // ADDI r2, r2, #-4;
 // fn sext(val: u32, bit_count: u16) u32 {
