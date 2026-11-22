@@ -51,6 +51,7 @@ const IFormat = enum(usize) {
     Jtype = 0x6F,
     JRtype = 0x67,
     System = 0x73, // 1110011
+    AUIPC = 0x17, // 0010111
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -69,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
         const instr = emulator.fetch();
         // print("0x{x:0>4}\n", .{instr});
         try emulator.decode_execute(instr);
-        // try std.Io.sleep(io, .fromMilliseconds(100), .awake);
+        try std.Io.sleep(io, .fromMilliseconds(200), .awake);
     }
 }
 
@@ -486,15 +487,55 @@ const Emulator = struct {
                 print("LUI 0x:{x:0>4}, 0x:{x:0>4}\n", .{ dr, imm20 });
             },
 
+            IFormat.AUIPC => {
+                const dr = (instr >> 7) & 0x1F;
+                const imm20: u32 = instr >> 12;
+                self.reg_write(dr, sext(imm20 << 12, 20) +% self.pc);
+                self.inc_pc();
+                // print("d: 0x:{x:0>4} pc_before:{} pc_after:{}\n", .{ self.reg_read(dr), pc_before, self.pc });
+                print("AUIPC 0x:{x:0>4}, 0x:{x:0>4}\n", .{ dr, imm20 });
+            },
+
             IFormat.System => {
                 const funct20 = instr >> 20;
                 if (funct20 == 0) {
                     // ecall
                     const call_code = self.reg_read(@backingInt(R.X17));
-                    const status_code = self.reg_read(@backingInt(R.X0));
                     if (call_code == 10) {
+                        // exit call
+                        const status_code = self.reg_read(@backingInt(R.X0));
                         print("ECALL code:{d}, status:{d}\n", .{ call_code, status_code });
                         std.process.exit(@intCast(status_code));
+                    }
+
+                    if (call_code == 4) {
+                        const D = packed struct {
+                            b3: u8,
+                            b2: u8,
+                            b1: u8,
+                            b0: u8,
+                        };
+                        // print 0 terminated string
+                        const base_addr = self.reg_read(@backingInt(R.X10));
+                        var count: u32 = 0;
+
+                        while (true) {
+                            const d: D = @bitCast(self.mem_read(base_addr + count));
+                            // TODO: print to stdout not stderr
+                            print("{c}", .{d.b3});
+                            print("{c}", .{d.b2});
+                            print("{c}", .{d.b1});
+                            print("{c}", .{d.b0});
+                            if (d.b0 == 0 or d.b1 == 0 or d.b2 == 0 or d.b3 == 0) {
+                                break;
+                            }
+                            count += 4;
+                        }
+                        print("\n", .{});
+
+                        self.inc_pc();
+                        print("ECALL code:{d}, base_addr:{d}\n", .{ call_code, base_addr });
+                        return;
                     }
 
                     print("Unrecognized call_code :{} {b:0>32}\n", .{ call_code, instr });
@@ -516,6 +557,19 @@ const Emulator = struct {
 
         return val;
     }
+
+    // fn mem_read_byte(self: Self, addr: Address) u32 {
+    //     print("0x{x:0>4}\n", .{addr});
+    //     var val: u32 = self.memory[addr +% 3];
+    //     val <<= 8;
+    //     val |= self.memory[addr +% 2];
+    //     val <<= 8;
+    //     val |= self.memory[addr +% 1];
+    //     val <<= 8;
+    //     val |= self.memory[addr];
+
+    //     return val;
+    // }
 
     fn mem_write(self: *Self, addr: u32, data: u32) void {
         self.memory[addr] = @intCast(data & 0xFF);
