@@ -93,11 +93,6 @@ const Emulator = struct {
         const reader = &file_reader.interface;
         const mem = try reader.readAllocShort(alloc, file_len);
 
-        // for (0..file_len) |i| {
-        //     print("0x{x:>2} ", .{mem[i]});
-        // }
-        // print("\n", .{});
-
         const p_memory = try alloc.alloc(u8, MEMORY_SIZE);
         @memcpy(p_memory[0..file_len], mem);
 
@@ -195,11 +190,12 @@ const Emulator = struct {
                     print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
-                if (funct7 == 0x0 and funct3 == 0x5) {
+                if ((funct7 == 0x0 or funct7 == 0x20) and funct3 == 0x5) {
                     // SRL - Logical Right Shift
+                    // SRA - Arithmetic Right Shift
                     self.reg_write(dr, rs1 >> @as(u5, @intCast((rs2 & 0x1F))));
                     self.inc_pc();
-                    print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
+                    print("{s} 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ if (funct7 == 0x20) "SRA" else "SRL", dr, rs2, rs1 });
                     return;
                 }
                 if (funct7 == 0x0 and funct3 == 0x4) {
@@ -221,20 +217,80 @@ const Emulator = struct {
                 const funct3 = (instr >> 12) & 0x7;
                 const dr = (instr >> 7) & 0x1F;
                 const sr1 = (instr >> 15) & 0x1F;
-                const sr_value = self.reg_read(sr1);
+                const sr1_value = self.reg_read(sr1);
                 const imm12 = sext(instr >> 20, 12);
 
                 if (funct3 == 0x0) {
                     // ADDI = Add immediate
-                    self.reg_write(dr, imm12 +% sr_value);
+                    self.reg_write(dr, imm12 +% sr1_value);
                     self.inc_pc();
                     print("ADDI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
                 }
+
+                if (funct3 == 0x6) {
+                    // ORI
+                    self.reg_write(dr, imm12 | sr1_value);
+                    self.inc_pc();
+                    print("ORI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                }
+                if (funct3 == 0x4) {
+                    // XORI - Exclusive OR Immediate
+                    self.reg_write(dr, imm12 ^ sr1_value);
+                    self.inc_pc();
+                    print("XORI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                }
+
+                if (funct3 == 0x7) {
+                    // ANDI = AND immediate
+                    self.reg_write(dr, sr1_value & sext(imm12, 12));
+                    self.inc_pc();
+                    print("ANDI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                    return;
+                }
+
+                const funct7 = (instr >> 25) & 0x1F;
+                if (funct3 == 0x5 or (funct7 == 0x20 and funct3 == 5)) {
+                    // SRLI = Logical Right Shift Immediate
+                    // SRAI = Arithmetic Right Shift Immediate
+                    self.reg_write(dr, sr1 >> @as(u5, @intCast((imm12 & 0x1F))));
+                    self.inc_pc();
+                    print("{s} 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ if (funct7 == 0x20) "SRAI" else "SRLI", dr, sr1, imm12 });
+                    return;
+                }
+
                 if (funct3 == 0x1) {
                     // SLLI  = Logical Left Shift Immediate
                     self.reg_write(dr, sr1 << @as(u5, @intCast((imm12 & 0x1F))));
                     self.inc_pc();
                     print("SLLI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                    return;
+                }
+
+                if (funct3 == 0x2) {
+                    // SLTI
+                    const rs1_signed: i32 = @bitCast(sr1);
+                    const offset_signed: i32 = @bitCast(imm12);
+                    if (rs1_signed < offset_signed) {
+                        self.reg_write(dr, 1);
+                    } else {
+                        self.reg_write(dr, 0);
+                    }
+
+                    self.inc_pc();
+                    print("SLTI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
+                    return;
+                }
+
+                if (funct3 == 0x3) {
+                    // SLTUI
+                    if (sr1 < imm12) {
+                        self.reg_write(dr, 1);
+                    } else {
+                        self.reg_write(dr, 0);
+                    }
+
+                    self.inc_pc();
+                    print("SLTUI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
                     return;
                 }
             },
@@ -569,14 +625,9 @@ test "signed_comparison" {
     try std.testing.expect(b > c);
 }
 
-// //1. fetch
-// // load the next instr from memory/ram.
-// //2. decode.. take
-// 0x2ac5 => ADDI ADDI r0, r0, #3
-// //3. excute.. compute.
-// ADDI r0, r0, #3... ;
-//
-//
-//
-//
-// If i do allow gcc program.c to program.elf then is create
+// test "auto_arithmetic_right_shift" {
+//     const a = -5;
+
+//     const result = a >> 2;
+//     print("result: {d}\n", .{result});
+// }
