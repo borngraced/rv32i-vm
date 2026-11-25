@@ -2,10 +2,17 @@ const std = @import("std");
 const Io = std.Io;
 const print = std.debug.print;
 
+const comd = @import("instr/compressed.zig");
+
 const MEMORY_SIZE = 1 << 32;
 const MEMORY_TYPE = [MEMORY_SIZE]u8;
-const Address = u32;
-const Instruction = u32;
+const AddressU32 = u32;
+const AddressU16 = u32;
+const Instruction = union(enum) {
+    Standard: u32,
+    Compressed: u16,
+};
+const PcAddrFormat = enum { Standard, Compressed };
 const R = enum(usize) {
     X0 = 0,
     X1,
@@ -41,6 +48,7 @@ const R = enum(usize) {
     X31,
 };
 
+// 11
 const IFormat = enum(usize) {
     Rtype = 0x33,
     Immtype = 0x13,
@@ -68,7 +76,6 @@ pub fn main(init: std.process.Init) !void {
 
     while (emulator.state == .Running) {
         const instr = emulator.fetch();
-        // print("0x{x:0>4}\n", .{instr});
         try emulator.decode_execute(instr);
         try std.Io.sleep(io, .fromMilliseconds(200), .awake);
     }
@@ -101,12 +108,27 @@ const Emulator = struct {
         return .{ .pc = 0, .state = .Running, .memory = p_memory, .register = undefined };
     }
 
-    fn inc_pc(self: *Self) void {
-        self.pc +%= @sizeOf(Address);
+    // TODO: respect instr format before incr pc
+    fn inc_pc(self: *Self, by: PcAddrFormat) void {
+        const size: u8 = switch (by) {
+            PcAddrFormat.Standard => 4,
+            PcAddrFormat.Compressed => 2,
+        };
+
+        self.pc +%= size;
     }
 
+    // TODO: also expect instructions to be of type compressed(16bits) not just 32
     fn fetch(self: Self) Instruction {
-        return self.mem_read(self.pc);
+        const instr = self.mem_read_u16(self.pc);
+        if (instr & 0x11 != 0x11) {
+            print("0x{x:0>2}\n", .{instr});
+            return .{ .Compressed = instr };
+        }
+
+        const instr32 = self.mem_read(self.pc);
+        print("0x{x:0>4}\n", .{instr32});
+        return .{ .Standard = instr32 };
     }
 
     fn reg_read(self: Self, reg: u32) u32 {
@@ -119,7 +141,14 @@ const Emulator = struct {
         self.register[reg] = value;
     }
 
-    fn decode_execute(self: *Self, instr: u32) !void {
+    fn decode_execute(self: *Self, instr: Instruction) !void {
+        switch (instr) {
+            Instruction.Standard => |i| try self.decode_execute_s_instr(i),
+            Instruction.Compressed => |i| try self.decode_execute_c_instr(i),
+        }
+    }
+
+    fn decode_execute_s_instr(self: *Self, instr: u32) !void {
         const rawcode = @as(usize, (instr & 0x7F));
         print("opcode {b:0>7}\n", .{rawcode});
         const opcode: IFormat = @bitCast(rawcode); // 0b1111111
@@ -135,7 +164,7 @@ const Emulator = struct {
                 if (funct7 == 0x0 and funct3 == 0x0) {
                     // ADD
                     self.reg_write(dr, rs2 + rs1);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("ADD 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -144,7 +173,7 @@ const Emulator = struct {
                     // SUB
                     const result: i64 = rs1 - rs2;
                     self.reg_write(dr, @intCast(result));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SUB 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -152,7 +181,7 @@ const Emulator = struct {
                 if (funct7 == 0x0 and funct3 == 0x7) {
                     // AND
                     self.reg_write(dr, rs2 & rs1);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("AND 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -167,7 +196,7 @@ const Emulator = struct {
                         self.reg_write(dr, 0);
                     }
 
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLT 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -180,14 +209,14 @@ const Emulator = struct {
                         self.reg_write(dr, 0);
                     }
 
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLTU 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
                 if (funct7 == 0x0 and funct3 == 0x1) {
                     // SLL - Logical Left Shift
                     self.reg_write(dr, rs1 << @as(u5, @intCast((rs2 & 0x1F))));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLL 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -195,21 +224,21 @@ const Emulator = struct {
                     // SRL - Logical Right Shift
                     // SRA - Arithmetic Right Shift
                     self.reg_write(dr, rs1 >> @as(u5, @intCast((rs2 & 0x1F))));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("{s} 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ if (funct7 == 0x20) "SRA" else "SRL", dr, rs2, rs1 });
                     return;
                 }
                 if (funct7 == 0x0 and funct3 == 0x4) {
                     // XOR - Exclusive OR
                     self.reg_write(dr, rs1 ^ rs2);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("XOR 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
                 if (funct7 == 0x0 and funct3 == 0x6) {
                     // OR - OR
                     self.reg_write(dr, rs1 | rs2);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("OR 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, rs2, rs1 });
                     return;
                 }
@@ -224,27 +253,27 @@ const Emulator = struct {
                 if (funct3 == 0x0) {
                     // ADDI = Add immediate
                     self.reg_write(dr, imm12 +% sr1_value);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("ADDI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
                 }
 
                 if (funct3 == 0x6) {
                     // ORI
                     self.reg_write(dr, imm12 | sr1_value);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("ORI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
                 }
                 if (funct3 == 0x4) {
                     // XORI - Exclusive OR Immediate
                     self.reg_write(dr, imm12 ^ sr1_value);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("XORI 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}\n", .{ dr, sr1, imm12 });
                 }
 
                 if (funct3 == 0x7) {
                     // ANDI = AND immediate
                     self.reg_write(dr, sr1_value & sext(imm12, 12));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("ANDI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
                     return;
                 }
@@ -254,7 +283,7 @@ const Emulator = struct {
                     // SRLI = Logical Right Shift Immediate
                     // SRAI = Arithmetic Right Shift Immediate
                     self.reg_write(dr, sr1 >> @as(u5, @intCast((imm12 & 0x1F))));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("{s} 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ if (funct7 == 0x20) "SRAI" else "SRLI", dr, sr1, imm12 });
                     return;
                 }
@@ -262,7 +291,7 @@ const Emulator = struct {
                 if (funct3 == 0x1) {
                     // SLLI  = Logical Left Shift Immediate
                     self.reg_write(dr, sr1 << @as(u5, @intCast((imm12 & 0x1F))));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLLI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
                     return;
                 }
@@ -277,7 +306,7 @@ const Emulator = struct {
                         self.reg_write(dr, 0);
                     }
 
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLTI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
                     return;
                 }
@@ -290,7 +319,7 @@ const Emulator = struct {
                         self.reg_write(dr, 0);
                     }
 
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SLTUI 0x{x:0>4},0x{x:0>4},0x{x:0>4}\n", .{ dr, sr1, imm12 });
                     return;
                 }
@@ -305,32 +334,32 @@ const Emulator = struct {
                 if (funct3 == 0x0) {
                     // LB = Load Byte.
                     self.reg_write(dr, sext(val & 0xFF, 8));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("LB 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                 }
                 if (funct3 == 0x1) {
                     // LH = Load Halfword
                     self.reg_write(dr, sext(val & 0xFFFF, 16));
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("LH 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                 }
                 if (funct3 == 0x2) {
                     // LW = Load Word
                     self.reg_write(dr, val);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("LW 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                     return;
                 }
                 if (funct3 == 0x3) {
                     // LBU = Load Byte Unsigned.
                     self.reg_write(dr, val & 0xFF);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("LBU 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                 }
                 if (funct3 == 0x5) {
                     // LHU = Load Byte Unsigned.
                     self.reg_write(dr, val & 0xFFFF);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("LHU 0x{x:0>4}, 0x{x:0>4}({d})\n", .{ dr, sr1, offset });
                 }
             },
@@ -348,7 +377,7 @@ const Emulator = struct {
                 if (funct3 == 0x0) {
                     // SB - Store Byte
                     self.mem_write(addr, value & 0xFF);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SB 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
                         sr2,
                         sr1,
@@ -360,7 +389,7 @@ const Emulator = struct {
                 if (funct3 == 0x1) {
                     // SH - Store HalfWord
                     self.mem_write(addr, value & 0xFFFF);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SH 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
                         sr2,
                         sr1,
@@ -372,7 +401,7 @@ const Emulator = struct {
                 if (funct3 == 0x2) {
                     // SW - Store Word
                     self.mem_write(addr, value);
-                    self.inc_pc();
+                    self.inc_pc(PcAddrFormat.Standard);
                     print("SW 0x{x:0>4}, 0x{x:0>4}, 0x{x:0>4}(0x{x:0>4})\n", .{
                         sr2,
                         sr1,
@@ -436,7 +465,7 @@ const Emulator = struct {
                     return;
                 }
 
-                self.inc_pc();
+                self.inc_pc(PcAddrFormat.Standard);
             },
             IFormat.Jtype => {
                 const dr = (instr >> 7) & 0x1F;
@@ -483,7 +512,7 @@ const Emulator = struct {
                 const dr = (instr >> 7) & 0x1F;
                 const imm20: u32 = instr >> 12;
                 self.reg_write(dr, sext(imm20 << 12, 20));
-                self.inc_pc();
+                self.inc_pc(PcAddrFormat.Standard);
                 print("LUI 0x:{x:0>4}, 0x:{x:0>4}\n", .{ dr, imm20 });
             },
 
@@ -491,7 +520,7 @@ const Emulator = struct {
                 const dr = (instr >> 7) & 0x1F;
                 const imm20: u32 = instr >> 12;
                 self.reg_write(dr, sext(imm20 << 12, 20) +% self.pc);
-                self.inc_pc();
+                self.inc_pc(PcAddrFormat.Standard);
                 // print("d: 0x:{x:0>4} pc_before:{} pc_after:{}\n", .{ self.reg_read(dr), pc_before, self.pc });
                 print("AUIPC 0x:{x:0>4}, 0x:{x:0>4}\n", .{ dr, imm20 });
             },
@@ -533,7 +562,7 @@ const Emulator = struct {
                         }
                         print("\n", .{});
 
-                        self.inc_pc();
+                        self.inc_pc(PcAddrFormat.Standard);
                         print("ECALL code:{d}, base_addr:{d}\n", .{ call_code, base_addr });
                         return;
                     }
@@ -544,8 +573,36 @@ const Emulator = struct {
         }
         return;
     }
+    fn decode_execute_c_instr(self: *Self, instr: u16) !void {
+        const opcode = ((instr >> 13) << 2) | (instr & 0x3);
+        print("opcode {b:0>5}\n", .{opcode});
+        const c_instr = try comd.Compressed.try_from(instr);
 
-    fn mem_read(self: Self, addr: Address) u32 {
+        switch (c_instr) {
+            comd.Compressed.CJ => |cj| {
+                switch (cj.funct3()) {
+                    0x1 => {
+                        const offset = sext(cj.offset(), 12);
+                        const old_pc = self.pc;
+                        self.reg_write(@backingInt(R.X1), old_pc + 2);
+                        self.pc +%= offset;
+                        print("C.JAL 0x{x:0>4}, 0x{x:0>4}\n", .{ @backingInt(R.X1), offset });
+                    },
+                    else => unreachable,
+                }
+            },
+            comd.Compressed.CR => {},
+            comd.Compressed.CA => {},
+            comd.Compressed.CB => {},
+            comd.Compressed.CI => {},
+            comd.Compressed.CL => {},
+            comd.Compressed.CS => {},
+            comd.Compressed.CSS => {},
+            comd.Compressed.CIW => {},
+        }
+    }
+
+    fn mem_read(self: Self, addr: AddressU32) u32 {
         // print("0x{x:0>4}\n", .{addr});
         var val: u32 = self.memory[addr +% 3];
         val <<= 8;
@@ -555,6 +612,14 @@ const Emulator = struct {
         val <<= 8;
         val |= self.memory[addr];
 
+        return val;
+    }
+
+    fn mem_read_u16(self: Self, addr: AddressU16) u16 {
+        // print("0x{x:0>4}\n", .{addr});
+        var val: u16 = self.memory[addr +% 1];
+        val <<= 8;
+        val |= self.memory[addr];
         return val;
     }
 

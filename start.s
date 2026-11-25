@@ -7,6 +7,3 @@ _start:
     li a7, 10
     li a0, 0
     ecall
-
-printf:
-    li a7, 4
