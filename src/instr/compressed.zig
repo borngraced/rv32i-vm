@@ -1,14 +1,17 @@
+const std = @import("std");
+const constant = @import("../constant.zig");
+
 pub const InstrError = error{ InvalidQuadrant, InvalidCompressedFormat, Unimplemented };
-pub const Quadrant = enum(u5) {
+pub const Quadrant = enum(u2) {
     Q0,
     Q1,
     Q2,
 
     fn try_from(raw: u5) !Quadrant {
         return switch (raw) {
-            0x00 => Quadrant.Q0,
-            0x01 => Quadrant.Q1,
-            0x10 => Quadrant.Q2,
+            0b00 => Quadrant.Q0,
+            0b01 => Quadrant.Q1,
+            0b10 => Quadrant.Q2,
             else => return InstrError.InvalidQuadrant,
         };
     }
@@ -16,39 +19,113 @@ pub const Quadrant = enum(u5) {
 
 // C-Register
 pub const CR = packed struct {
-    funct4: u4,
-    rd_rs1: u5,
-    rs2: u5,
     op: u2, // 0b10
+    rs2: constant.R,
+    rd_rs1: constant.R,
+    funct4: u4,
+
+    const Self = @This();
+    pub fn get_funct4(self: Self) u4 {
+        return self.funct4;
+    }
+    pub fn get_rs2(self: Self) constant.R {
+        return self.rs2;
+    }
+    pub fn get_dr(self: Self) constant.R {
+        return self.rd_rs1;
+    }
 };
 
 // C-Immediate
 pub const CI = packed struct {
+    op: Quadrant, // 0b10
+    imm4_0: u5,
+    dr: constant.R,
+    imm5: u1,
     funct3: u3,
-    imm12: u1,
-    dr: u5,
-    imm4_2: u3,
-    imm7_6: u2,
-    op: u2, // 0b10
+
+    const Self = @This();
+    pub fn getQuad(self: Self) Quadrant {
+        return self.op;
+    }
+    pub fn getFunct3(self: Self) u5 {
+        return self.funct3;
+    }
+    pub fn getDR(self: Self) constant.R {
+        return self.dr;
+    }
+    pub fn getImm6(self: Self) u16 {
+        var offset: u16 = 0;
+        offset |= self.imm5;
+        offset <<= 5;
+        offset |= self.imm4_0;
+        // std.debug.print("byte {d} \n", .{imm});
+        return sext16(offset, 6);
+    }
+    pub fn getLWSPOffset(self: Self) u16 {
+        const bits: u16 = @bitCast(self);
+        var offset: u16 = 0;
+        offset |= (bits >> 2) & 0x3;
+        offset <<= 1;
+        offset |= (bits >> 12) & 0x1;
+        offset <<= 3;
+        offset |= (bits >> 4) & 0x7;
+        offset <<= 2;
+        return offset;
+    }
 };
 // C-Stack Relative Store
 pub const CSS = packed struct {
-    funct3: u3,
-    imm5_2: u4,
-    imm7_6: u2,
-    rs2: u5,
     op: u2, // 0b10
+    rs2: constant.R,
+    imm7_6: u2,
+    imm5_2: u4,
+    funct3: u3,
+
+    const Self = @This();
+    pub fn get_funct3(self: Self) u3 {
+        return self.funct3;
+    }
+    pub fn get_offset(self: Self) u16 {
+        var offset: u16 = 0;
+        offset |= self.imm7_6;
+        offset <<= 4;
+        offset |= self.imm5_2;
+        offset <<= 2;
+        return offset;
+    }
+    pub fn get_rs2(self: Self) constant.R {
+        return self.rs2;
+    }
 };
 // C-Immediate wide
 pub const CIW = packed struct {
-    funct3: u3,
-    imm5_4: u2,
-    imm9_6: u4,
-    imm2: u1,
-    imm3: u1,
-    rd: u3,
     op: u2,
+    rd: u3,
+    imm3: u1,
+    imm2: u1,
+    imm9_6: u4,
+    imm5_4: u2,
+    funct3: u3,
+
+    const Self = @This();
+    pub fn get_dr(self: Self) constant.R {
+        return @intCast(self.rd);
+    }
+    pub fn get_imm(self: Self) u16 {
+        var imm: u16 = 0;
+        imm |= self.imm9_6;
+        imm <<= 2;
+        imm |= self.imm5_4;
+        imm <<= 1;
+        imm |= self.imm3;
+        imm <<= 1;
+        imm |= self.imm2;
+        imm <<= 2; // scale by 4
+        return imm;
+    }
 };
+
 // C-Load
 pub const CL = packed struct {
     funct3: u3,
@@ -61,60 +138,83 @@ pub const CL = packed struct {
 };
 // C-Store
 pub const CS = packed struct {
-    funct3: u3,
-    imm12_10: u3,
-    rs1: u3,
-    imm2: u1,
-    imm6: u1,
-    rs2: u3,
     op: u2,
+    rs2: u3,
+    imm6: u1,
+    imm2: u1,
+    rs1: u3,
+    imm5_3: u3,
+    funct3: u3,
+
+    const Self = @This();
+    pub fn get_funct3(self: Self) u3 {
+        return self.funct3;
+    }
+    pub fn get_offset(self: Self) u16 {
+        var offset: u16 = 0;
+        offset |= self.imm6;
+        offset <<= 3;
+        offset |= self.imm5_3;
+        offset <<= 1;
+        offset |= self.imm2;
+        offset <<= 2;
+        return offset;
+    }
+    pub fn get_rs1(self: Self) constant.R {
+        return @intCast(self.rs1);
+    }
+    pub fn get_rs2(self: Self) constant.R {
+        return @intCast(self.rs2);
+    }
 };
+
 // C-Arithmetic
 pub const CA = packed struct {
-    funct6: u6,
-    rd_rs1: u3,
-    funct2: u2,
-    rs2: u3,
     op: u2,
+    rs2: u3,
+    funct2: u2,
+    rd_rs1: u3,
+    funct6: u6,
 };
 // C-Branch
-pub const CB = packed struct { funct3: u3, imm8: u1, imm4_3: u2, rs1: u3, imm7_6: u2, imm2_1: u2, imm5: u1, op: u2 };
+pub const CB = packed struct {
+    op: u2,
+    imm5: u1,
+    imm2_1: u2,
+    imm7_6: u2,
+    rs1: u3,
+    imm4_3: u2,
+    imm8: u1,
+    funct3: u3,
+};
 // C-Jump
 pub const CJ = packed struct {
-    _funct3: u3,
-    imm11: u1,
-    imm4: u1,
-    imm9_8: u2,
-    imm10: u1,
-    imm6: u1,
-    imm7: u1,
-    imm3_1: u3,
-    imm5: u1,
     opcode: u2,
+    imm5: u1,
+    imm3_1: u3,
+    imm7: u1,
+    imm6: u1,
+    imm10: u1,
+    imm9_8: u2,
+    imm4: u1,
+    imm11: u1,
+    _funct3: u3,
 
     const Self = @This();
     pub fn funct3(self: Self) u3 {
         return self._funct3;
     }
     pub fn offset(self: Self) u16 {
-        var _offset: u16 = self.imm11;
-        _offset <<= 1;
-        _offset |= self.imm10;
-        _offset <<= 2;
-        _offset |= self.imm9_8;
-        _offset <<= 1;
-        _offset |= self.imm7;
-        _offset <<= 1;
-        _offset |= self.imm6;
-        _offset <<= 1;
-        _offset |= self.imm5;
-        _offset <<= 1;
-        _offset |= self.imm4;
-        _offset <<= 3;
-        _offset |= self.imm3_1;
-        _offset <<= 1;
-
-        return _offset;
+        var offs: u16 = 0;
+        offs |= @as(u16, self.imm11) << 11;
+        offs |= @as(u16, self.imm10) << 10;
+        offs |= @as(u16, self.imm9_8) << 8;
+        offs |= @as(u16, self.imm7) << 7;
+        offs |= @as(u16, self.imm6) << 6;
+        offs |= @as(u16, self.imm5) << 5;
+        offs |= @as(u16, self.imm4) << 4;
+        offs |= @as(u16, self.imm3_1) << 1;
+        return sext16(offs, 12);
     }
 };
 
@@ -130,7 +230,9 @@ pub const Compressed = union(enum) {
     CJ: CJ,
 
     pub const Self = @This();
-    pub fn try_from(instr: u16) !Self {
+    pub fn tryFrom(instr: u16) !Self {
+        std.debug.print("INST: {b:0>16}\n", .{instr});
+        // std.debug.print("QUADRANT: {d}\n", .{instr & 0b11});
         const quad = try Quadrant.try_from(@as(u5, @intCast(instr & 0x3)));
         const cif = (instr >> 13);
 
@@ -139,7 +241,7 @@ pub const Compressed = union(enum) {
                 return switch (cif) {
                     0x0 => .{ .CIW = @as(CIW, @bitCast(instr)) },
                     0x2 => .{ .CL = @as(CL, @bitCast(instr)) },
-                    0x6 => .{ .CS = @as(CS, @bitCast(instr)) },
+                    0x4, 0x6 => .{ .CS = @as(CS, @bitCast(instr)) },
                     else => return InstrError.Unimplemented,
                 };
             },
@@ -174,7 +276,7 @@ pub const Compressed = union(enum) {
             },
             Quadrant.Q2 => {
                 return switch (cif) {
-                    0x0, 0x2 => .{ .CI = @as(CI, @bitCast(instr)) },
+                    0x0, 0x2 => .{ .CI = @as(CI, @bitCast(instr)) }, // LWSP
                     0x4 => .{ .CR = @as(CR, @bitCast(instr)) },
                     0x6 => .{ .CSS = @as(CSS, @bitCast(instr)) },
                     else => InstrError.Unimplemented,
@@ -182,4 +284,24 @@ pub const Compressed = union(enum) {
             },
         }
     }
+
+    // fn execute(self: Self, emu: *Emulator) void {}
 };
+
+fn sext16(u: u16, comptime bits: u5) u16 {
+    return @bitCast(@as(i16, @as(
+        @Int(.signed, bits),
+
+        @bitCast(@as(
+            @Int(.unsigned, bits),
+            @truncate(u),
+        )),
+    )));
+}
+
+test "test_sext_u16" {
+    // lui sp, #-1(2 bits = 11)
+    const imm: u16 = 0b11;
+    const immcast: u16 = sext16(imm, 2);
+    try std.testing.expectEqual(~@as(u16, 0), immcast);
+}
