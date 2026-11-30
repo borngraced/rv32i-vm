@@ -60,7 +60,7 @@ pub const CI = packed struct {
         offset <<= 5;
         offset |= self.imm4_0;
         // std.debug.print("byte {d} \n", .{imm});
-        return sext16(offset, 6);
+        return sext(offset, 6);
     }
     pub fn getLWSPOffset(self: Self) u16 {
         const bits: u16 = @bitCast(self);
@@ -110,7 +110,7 @@ pub const CIW = packed struct {
 
     const Self = @This();
     pub fn get_dr(self: Self) constant.R {
-        return @intCast(self.rd);
+        return @bitCast(@as(u5, @intCast(self.rd)));
     }
     pub fn get_imm(self: Self) u16 {
         var imm: u16 = 0;
@@ -161,10 +161,10 @@ pub const CS = packed struct {
         return offset;
     }
     pub fn get_rs1(self: Self) constant.R {
-        return @intCast(self.rs1);
+        return @bitCast(@as(u5, @intCast(self.rs1)));
     }
     pub fn get_rs2(self: Self) constant.R {
-        return @intCast(self.rs2);
+        return @bitCast(@as(u5, @intCast(self.rs2)));
     }
 };
 
@@ -214,7 +214,7 @@ pub const CJ = packed struct {
         offs |= @as(u16, self.imm5) << 5;
         offs |= @as(u16, self.imm4) << 4;
         offs |= @as(u16, self.imm3_1) << 1;
-        return sext16(offs, 12);
+        return sext(offs, 12);
     }
 };
 
@@ -231,7 +231,7 @@ pub const Compressed = union(enum) {
 
     pub const Self = @This();
     pub fn tryFrom(instr: u16) !Self {
-        std.debug.print("INST: {b:0>16}\n", .{instr});
+        // std.debug.print("INST: {b:0>16}\n", .{instr});
         // std.debug.print("QUADRANT: {d}\n", .{instr & 0b11});
         const quad = try Quadrant.try_from(@as(u5, @intCast(instr & 0x3)));
         const cif = (instr >> 13);
@@ -288,7 +288,7 @@ pub const Compressed = union(enum) {
     // fn execute(self: Self, emu: *Emulator) void {}
 };
 
-fn sext16(u: u16, comptime bits: u5) u16 {
+fn sext(u: u16, comptime bits: u5) u16 {
     return @bitCast(@as(i16, @as(
         @Int(.signed, bits),
 
@@ -302,6 +302,6 @@ fn sext16(u: u16, comptime bits: u5) u16 {
 test "test_sext_u16" {
     // lui sp, #-1(2 bits = 11)
     const imm: u16 = 0b11;
-    const immcast: u16 = sext16(imm, 2);
+    const immcast: u16 = sext(imm, 2);
     try std.testing.expectEqual(~@as(u16, 0), immcast);
 }
